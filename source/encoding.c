@@ -615,6 +615,11 @@ int aws_utf8_decoder_update(struct aws_utf8_decoder *decoder, struct aws_byte_cu
                 if (decoder->codepoint >= 0xD800 && decoder->codepoint <= 0xDFFF) {
                     return aws_raise_error(AWS_ERROR_INVALID_UTF8);
                 }
+
+                /* RFC 3629 caps UTF-8 at U+10FFFF. */
+                if (decoder->codepoint > 0x10FFFF) {
+                    return aws_raise_error(AWS_ERROR_INVALID_UTF8);
+                }
             }
         }
 

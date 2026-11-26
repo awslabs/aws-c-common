@@ -1303,8 +1303,8 @@ static struct utf8_example s_valid_utf8_examples[] = {
         .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xEF\xBF\xBF"),
     },
     {
-        .name = "Last possible 4 byte codepoint",
-        .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xF7\xBF\xBF\xBF"),
+        .name = "Last possible 4 byte codepoint (U+10FFFF per RFC 3629)",
+        .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xF4\x8F\xBF\xBF"),
     },
     {
         .name = "Last valid codepoint before prohibited range U+D800 - U+DFFF",
@@ -1317,14 +1317,6 @@ static struct utf8_example s_valid_utf8_examples[] = {
     {
         .name = "Boundary condition",
         .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xEF\xBF\xBD"),
-    },
-    {
-        .name = "Boundary condition",
-        .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xF4\x8F\xBF\xBF"),
-    },
-    {
-        .name = "Boundary condition",
-        .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xF4\x90\x80\x80"),
     },
 };
 
@@ -1396,6 +1388,18 @@ static struct utf8_example s_illegal_utf8_examples[] = {
     {
         .name = "Codepoint in prohibited range U+D800 - U+DFFF (in the middle)",
         .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xED\xA3\xBF"),
+    },
+    {
+        .name = "Codepoint above U+10FFFF (first invalid: U+110000)",
+        .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xF4\x90\x80\x80"),
+    },
+    {
+        .name = "Codepoint above U+10FFFF (F5 lead byte)",
+        .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xF5\x80\x80\x80"),
+    },
+    {
+        .name = "Codepoint above U+10FFFF (largest 4 byte sequence by template)",
+        .text = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("\xF7\xBF\xBF\xBF"),
     },
 };
 
