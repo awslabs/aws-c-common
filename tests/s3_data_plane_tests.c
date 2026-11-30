@@ -112,6 +112,65 @@ static int s_test_s3_client_create_destroy(struct aws_allocator *allocator, void
     return 0;
 }
 
+AWS_TEST_CASE(test_s3_client_bootstrap_default, s_test_s3_client_bootstrap_default)
+static int s_test_s3_client_bootstrap_default(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+
+    struct aws_s3_tester tester;
+    AWS_ZERO_STRUCT(tester);
+    ASSERT_SUCCESS(aws_s3_tester_init(allocator, &tester));
+
+    /* Default options: one loop per logical CPU, up to the default limit. */
+    struct aws_client_bootstrap *bootstrap = aws_s3_client_bootstrap_default(allocator, NULL);
+    ASSERT_NOT_NULL(bootstrap);
+    size_t expected = aws_system_info_processor_count();
+    if (expected > AWS_S3_DEFAULT_MAX_EVENT_LOOPS) {
+        expected = AWS_S3_DEFAULT_MAX_EVENT_LOOPS;
+    }
+    ASSERT_UINT_EQUALS(expected, aws_event_loop_group_get_loop_count(bootstrap->event_loop_group));
+    aws_client_bootstrap_release(bootstrap);
+
+    /* A count from the caller is used as given, including a count above the default limit. */
+    struct aws_s3_client_bootstrap_options options = {
+        .event_loop_count = 3,
+        .host_resolver_max_entries = 4,
+        .throughput_target_gbps = 100.0,
+    };
+    bootstrap = aws_s3_client_bootstrap_default(allocator, &options);
+    ASSERT_NOT_NULL(bootstrap);
+    ASSERT_UINT_EQUALS(3, aws_event_loop_group_get_loop_count(bootstrap->event_loop_group));
+    aws_client_bootstrap_release(bootstrap);
+
+    options.event_loop_count = AWS_S3_DEFAULT_MAX_EVENT_LOOPS + 1;
+    bootstrap = aws_s3_client_bootstrap_default(allocator, &options);
+    ASSERT_NOT_NULL(bootstrap);
+    ASSERT_UINT_EQUALS(
+        AWS_S3_DEFAULT_MAX_EVENT_LOOPS + 1, aws_event_loop_group_get_loop_count(bootstrap->event_loop_group));
+    aws_client_bootstrap_release(bootstrap);
+
+    aws_s3_tester_clean_up(&tester);
+    aws_thread_join_all_managed();
+    return 0;
+}
+
+AWS_TEST_CASE(test_s3_client_create_error_with_null_bootstrap, s_test_s3_client_create_error_with_null_bootstrap)
+static int s_test_s3_client_create_error_with_null_bootstrap(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+
+    struct aws_s3_tester tester;
+    AWS_ZERO_STRUCT(tester);
+    ASSERT_SUCCESS(aws_s3_tester_init(allocator, &tester));
+
+    struct aws_s3_client_config client_config;
+    AWS_ZERO_STRUCT(client_config);
+
+    ASSERT_NULL(aws_s3_client_new(allocator, &client_config));
+    ASSERT_UINT_EQUALS(AWS_ERROR_INVALID_ARGUMENT, aws_last_error());
+
+    aws_s3_tester_clean_up(&tester);
+    return 0;
+}
+
 AWS_TEST_CASE(test_s3_client_create_error, s_test_s3_client_create_error)
 static int s_test_s3_client_create_error(struct aws_allocator *allocator, void *ctx) {
     (void)ctx;
@@ -8000,8 +8059,9 @@ static int s_test_s3_request_body_fail_non_default_type(struct aws_allocator *al
         allocator, &host_name, g_test_body_content_type, object_key, body.len, 0 /*flags*/);
     ASSERT_NOT_NULL(message);
 
+    /* request_body is supported for DEFAULT and PUT_OBJECT only. */
     struct aws_s3_meta_request_options meta_request_options = {
-        .type = AWS_S3_META_REQUEST_TYPE_PUT_OBJECT,
+        .type = AWS_S3_META_REQUEST_TYPE_COPY_OBJECT,
         .message = message,
         .request_body = body,
     };
@@ -8083,7 +8143,7 @@ static int s_test_s3_request_body_zero_length_fail_non_default_type(struct aws_a
     struct aws_byte_cursor object_key = aws_byte_cursor_from_c_str("dummy_key");
 
     /* Use a GET meta request: it needs no body source, so the only thing that can reject this is the
-     * request_body DEFAULT-only validation. */
+     * request_body type validation (DEFAULT and PUT_OBJECT only). */
     struct aws_http_message *message = aws_s3_test_get_object_request_new(allocator, host_name, object_key);
     ASSERT_NOT_NULL(message);
 
@@ -8677,6 +8737,101 @@ static int s_test_add_user_agent_header_feature_ids(struct aws_allocator *alloca
     return 0;
 }
 
+/* Run aws_s3_add_user_agent_header against `input_header` (NULL for none) and assert the result is
+ * `expected_kept` + a space (when non-NULL), the CRT product tokens, then `expected_metrics_suffix`. */
+static int s_assert_merged_user_agent(
+    struct aws_allocator *allocator,
+    const char *input_header,
+    uint32_t feature_ids,
+    const char *expected_kept,
+    const char *expected_metrics_suffix) {
+
+    const struct aws_byte_cursor single_space = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL(" ");
+
+    struct aws_byte_buf crt_tokens;
+    ASSERT_SUCCESS(s_get_expected_user_agent(allocator, &crt_tokens));
+    struct aws_byte_cursor crt_tokens_cursor = aws_byte_cursor_from_buf(&crt_tokens);
+
+    struct aws_byte_buf expected;
+    ASSERT_SUCCESS(aws_byte_buf_init(&expected, allocator, 256));
+    if (expected_kept != NULL) {
+        struct aws_byte_cursor kept_cursor = aws_byte_cursor_from_c_str(expected_kept);
+        ASSERT_SUCCESS(aws_byte_buf_append_dynamic(&expected, &kept_cursor));
+        ASSERT_SUCCESS(aws_byte_buf_append_dynamic(&expected, &single_space));
+    }
+    ASSERT_SUCCESS(aws_byte_buf_append_dynamic(&expected, &crt_tokens_cursor));
+    struct aws_byte_cursor suffix_cursor = aws_byte_cursor_from_c_str(expected_metrics_suffix);
+    ASSERT_SUCCESS(aws_byte_buf_append_dynamic(&expected, &suffix_cursor));
+
+    struct aws_http_message *message = aws_http_message_new_request(allocator);
+    struct aws_http_headers *headers = aws_http_message_get_headers(message);
+    ASSERT_NOT_NULL(headers);
+    if (input_header != NULL) {
+        ASSERT_SUCCESS(
+            aws_http_headers_add(headers, g_user_agent_header_name, aws_byte_cursor_from_c_str(input_header)));
+    }
+
+    aws_s3_add_user_agent_header(allocator, message, feature_ids);
+
+    struct aws_byte_cursor actual;
+    AWS_ZERO_STRUCT(actual);
+    ASSERT_SUCCESS(aws_http_headers_get(headers, g_user_agent_header_name, &actual));
+    ASSERT_BIN_ARRAYS_EQUALS(expected.buffer, expected.len, actual.ptr, actual.len);
+
+    aws_http_message_release(message);
+    aws_byte_buf_clean_up(&expected);
+    aws_byte_buf_clean_up(&crt_tokens);
+    return AWS_OP_SUCCESS;
+}
+
+/* An SDK-written m/ section must be merged into ours, not duplicated or swallowed. */
+AWS_TEST_CASE(test_add_user_agent_header_merge_existing_metrics, s_test_add_user_agent_header_merge_existing_metrics)
+static int s_test_add_user_agent_header_merge_existing_metrics(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+
+    struct aws_s3_tester tester;
+    AWS_ZERO_STRUCT(tester);
+    ASSERT_SUCCESS(aws_s3_tester_init(allocator, &tester));
+
+    /* Section is the last token. */
+    ASSERT_SUCCESS(s_assert_merged_user_agent(
+        allocator,
+        "aws-sdk-java/2.30.0 ua/2.1 m/D,E",
+        AWS_S3_FEATURE_ID_CUSTOM_PART_SIZE,
+        "aws-sdk-java/2.30.0 ua/2.1",
+        " m/D,E,AX"));
+
+    /* app/ and lib/ may legally follow the section; they must not be absorbed into the ID list. */
+    ASSERT_SUCCESS(s_assert_merged_user_agent(
+        allocator,
+        "aws-sdk-java/2.30.0 m/D,E app/myapp lib/foobar",
+        AWS_S3_FEATURE_ID_CUSTOM_PART_SIZE | AWS_S3_FEATURE_ID_FILE_PATH,
+        "aws-sdk-java/2.30.0 app/myapp lib/foobar",
+        " m/D,E,AX,Ab"));
+
+    /* More than one section: every ID is kept. */
+    ASSERT_SUCCESS(s_assert_merged_user_agent(
+        allocator, "sdk/1.0 m/D app/x m/E", AWS_S3_FEATURE_ID_ON_EC2, "sdk/1.0 app/x", " m/D,E,Aa"));
+
+    /* A dangling comma must not become an empty metric_id. */
+    ASSERT_SUCCESS(
+        s_assert_merged_user_agent(allocator, "sdk/1.0 m/D,", AWS_S3_FEATURE_ID_ON_EC2, "sdk/1.0", " m/D,Aa"));
+
+    /* Empty section, no CRT IDs: no section emitted. */
+    ASSERT_SUCCESS(s_assert_merged_user_agent(allocator, "sdk/1.0 m/", 0, "sdk/1.0", ""));
+
+    /* "md/" and "platform/m5.xlarge" must not match. */
+    ASSERT_SUCCESS(s_assert_merged_user_agent(
+        allocator, "sdk/1.0 md/internal platform/m5.xlarge", 0, "sdk/1.0 md/internal platform/m5.xlarge", ""));
+
+    /* Header is only the section: no leading space. */
+    ASSERT_SUCCESS(s_assert_merged_user_agent(allocator, "m/D", 0, NULL, " m/D"));
+
+    aws_s3_tester_clean_up(&tester);
+
+    return 0;
+}
+
 /* Helper: create a client from a partially filled config and return its feature_ids with the
  * environment-dependent ON_EC2 bit masked off (it depends on the host running the test).
  * Owns a tester per call because aws_s3_tester_bind_client() may only be invoked once per tester. */
@@ -9201,7 +9356,7 @@ static int s_test_s3_range_requests(struct aws_allocator *allocator, void *ctx) 
         // Single byte range (first byte).
         AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("bytes=0-0"),
 
-        // First 8K.  8K < client's 16K part size.
+        // First 8K.  8K < client's 128K part size.
         AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("bytes=0-8191"),
 
         // First 0.5 MB.  0.5 MB < 1 MB test file.
@@ -9245,8 +9400,13 @@ static int s_test_s3_range_requests(struct aws_allocator *allocator, void *ctx) 
         AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("Connection"),
     };
 
+    /* 128K parts still split every multi-part range below (0.5 MB is 4 parts), and the connection cap keeps the
+     * number of concurrent sockets small. With 16K parts and the default 25 connections, macOS CI runners hit
+     * ENOBUFS on send(). */
     struct aws_s3_tester_client_options client_options = {
-        .part_size = 16 * 1024,
+        .part_size = 128 * 1024,
+        .max_active_connections_override = 8,
+        .retry_mode = AWS_S3_RETRY_MODE_ADAPTIVE,
     };
 
     struct aws_s3_client *client = NULL;
@@ -9408,6 +9568,9 @@ static int s_test_s3_range_requests(struct aws_allocator *allocator, void *ctx) 
 
             aws_http_headers_release(verify_range_get_headers);
             aws_byte_buf_clean_up(&verify_range_get_buffer);
+
+            /* Sleep for 1 second to avoid throttling from server */
+            aws_thread_current_sleep(aws_timestamp_convert(1, AWS_TIMESTAMP_SECS, AWS_TIMESTAMP_NANOS, NULL));
         }
     }
 

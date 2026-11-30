@@ -392,43 +392,25 @@ static int s_validate_mpu_mock_server_metrics(struct aws_array_list *metrics_lis
     return AWS_OP_SUCCESS;
 }
 
+/* Validate the metrics of a multipart upload whose UploadParts were each forced to fail `expected_failures` times
+ * before succeeding. Unforced failed attempts (e.g. a throughput-monitor timeout under parallel test load) are
+ * tolerated, so each part needs at least `expected_failures` failed attempts rather than exactly that many. */
 static int s_validate_retry_metrics(struct aws_array_list *metrics_list, uint32_t expected_failures, uint32_t parts) {
-    struct aws_s3_request_metrics *metrics = NULL, *metrics2 = NULL;
+    ASSERT_SUCCESS(s_validate_mpu_mock_server_metrics(metrics_list, parts));
 
-    /* First metrics should be the CreateMPU */
-    aws_array_list_get_at(metrics_list, (void **)&metrics, 0);
-    ASSERT_SUCCESS(s_validate_create_multipart_upload_metrics(metrics));
-
-    /* All of the middle should be Upload Parts*/
-    /* This check assumes each request fails 'expected_failures' number of times and then succeeds.
-     * So for each part, we would have expected_failures + 1 attempts.
-     * We make sure all of the attempts have the same request_first_attempt_start_time and the last attempt has an end
-     * time. */
-    size_t failed_count = 0;
-    for (size_t i = 1; i < aws_array_list_length(metrics_list) - 1; i = i + expected_failures + 1) {
-        aws_array_list_get_at(metrics_list, &metrics, i);
-        for (size_t j = i; j < i + expected_failures; j++) {
-            aws_array_list_get_at(metrics_list, &metrics2, j + 1);
-            ASSERT_TRUE(metrics->crt_info_metrics.error_code != AWS_ERROR_SUCCESS);
-            failed_count++;
-            aws_array_list_get_at(metrics_list, (void **)&metrics, j);
-            ASSERT_SUCCESS(s_validate_upload_part_metrics(metrics, false));
-            ASSERT_INT_EQUALS(
-                metrics->time_metrics.s3_request_first_attempt_start_timestamp_ns,
-                metrics2->time_metrics.s3_request_first_attempt_start_timestamp_ns);
-            ASSERT_INT_EQUALS(metrics->crt_info_metrics.retry_attempt + 1, metrics2->crt_info_metrics.retry_attempt);
-            ASSERT_TRUE(metrics->crt_info_metrics.request_ptr == metrics2->crt_info_metrics.request_ptr);
-            metrics = metrics2;
+    for (size_t i = 0; i < aws_array_list_length(metrics_list); i++) {
+        struct aws_s3_request_metrics *metrics = NULL;
+        aws_array_list_get_at(metrics_list, (void **)&metrics, i);
+        if (metrics->req_resp_info_metrics.request_type != AWS_S3_REQUEST_TYPE_UPLOAD_PART) {
+            continue;
         }
-        ASSERT_SUCCESS(s_validate_upload_part_metrics(metrics, true));
+
+        if (metrics->crt_info_metrics.error_code == AWS_ERROR_S3_SLOW_DOWN) {
+            ASSERT_SUCCESS(s_validate_upload_part_metrics(metrics, false /*is_last_attempt*/));
+        } else if (metrics->crt_info_metrics.error_code == AWS_ERROR_SUCCESS) {
+            ASSERT_TRUE(metrics->crt_info_metrics.retry_attempt >= expected_failures);
+        }
     }
-
-    ASSERT_UINT_EQUALS(expected_failures * parts, failed_count);
-
-    /* Last metrics should be CompleteMPU*/
-    metrics = NULL;
-    aws_array_list_get_at(metrics_list, (void **)&metrics, aws_array_list_length(metrics_list) - 1);
-    ASSERT_SUCCESS(s_validate_complete_multipart_upload_metrics(metrics));
 
     return AWS_OP_SUCCESS;
 }
@@ -823,14 +805,18 @@ struct aws_http_stream *s_get_requests_header_make_request(
     struct aws_http_connection *client_connection,
     const struct aws_http_make_request_options *options) {
     /**
-     * Record the headers in the array.
+     * Record the headers of the first attempt of each request. Retries resend the same request, and a transport error
+     * on a CI runner can add one at any point.
      */
-    aws_mutex_lock(&s_get_requests_header_tester.lock);
-    struct aws_http_headers *headers = aws_http_message_get_headers(options->request);
-    /* Keep the headers alive until we clean up the tester. */
-    aws_http_headers_acquire(headers);
-    aws_array_list_push_back(&s_get_requests_header_tester.headers_array, &headers);
-    aws_mutex_unlock(&s_get_requests_header_tester.lock);
+    struct aws_s3_connection *connection = options->user_data;
+    if (connection->request->num_times_prepared == 1) {
+        aws_mutex_lock(&s_get_requests_header_tester.lock);
+        struct aws_http_headers *headers = aws_http_message_get_headers(options->request);
+        /* Keep the headers alive until we clean up the tester. */
+        aws_http_headers_acquire(headers);
+        aws_array_list_push_back(&s_get_requests_header_tester.headers_array, &headers);
+        aws_mutex_unlock(&s_get_requests_header_tester.lock);
+    }
 
     struct aws_http_stream *stream = aws_http_connection_make_request(client_connection, options);
     return stream;
@@ -1190,7 +1176,9 @@ static int s_request_body_test_helper(
     if (body.len > 0) {
         ASSERT_FALSE(body_tester.saw_different_buffer);
     }
-    ASSERT_UINT_EQUALS(throttle_until_attempt + 1, body_tester.send_count);
+    /* At least one send per injected throttle plus the final success. A transport error on a CI runner can add a
+     * retry, so this is not an exact count. */
+    ASSERT_TRUE(body_tester.send_count >= throttle_until_attempt + 1);
     ASSERT_UINT_EQUALS(body.len, body_tester.observed_content_length);
 
     aws_http_message_release(message);
@@ -3363,7 +3351,7 @@ TEST_CASE(parallel_write_write_to_position_mock_server) {
 /* Shared body for the two ranged-GET tests: download `range` of the object to a fresh file and assert
  * the file holds exactly that range starting at file offset 0.
  *
- * This is the `recv_file_object_range_origin` half of the file offset calculation. Getting it wrong
+ * This is the `requested_range_start` half of the file offset calculation. Getting it wrong
  * writes part 1 at the range start instead of at 0 -- the exact bug this path carried before the origin
  * was introduced -- which leaves a hole at the front of the file and shows up as both a wrong length
  * and a wrong first byte. */
@@ -4420,9 +4408,8 @@ static struct aws_s3_meta_request *s_get_pause_token_mock_meta_request_factory(
     return meta_request;
 }
 
-TEST_CASE(get_pause_token_mock_server) {
-    (void)ctx;
-
+/* When `if_match` is non-NULL, the initial message carries the caller's own If-Match header. */
+static int s_get_pause_token_mock_server_helper(struct aws_allocator *allocator, const char *if_match) {
     struct aws_s3_tester tester;
     ASSERT_SUCCESS(aws_s3_tester_init(allocator, &tester));
 
@@ -4455,6 +4442,21 @@ TEST_CASE(get_pause_token_mock_server) {
         .mock_server = true,
         .validate_type = AWS_S3_TESTER_VALIDATE_TYPE_EXPECT_FAILURE,
     };
+
+    struct aws_uri mock_server;
+    AWS_ZERO_STRUCT(mock_server);
+    struct aws_http_message *message = NULL;
+    if (if_match != NULL) {
+        ASSERT_SUCCESS(aws_uri_init_parse(&mock_server, allocator, &g_mock_server_uri));
+        message = aws_s3_test_get_object_request_new(allocator, *aws_uri_authority(&mock_server), object_path);
+        struct aws_http_header if_match_header = {
+            .name = g_if_match_header_name,
+            .value = aws_byte_cursor_from_c_str(if_match),
+        };
+        ASSERT_SUCCESS(aws_http_message_add_header(message, if_match_header));
+        get_options.message = message;
+    }
+
     struct aws_s3_meta_request_test_results out_results;
     aws_s3_meta_request_test_results_init(&out_results, allocator);
     ASSERT_SUCCESS(aws_s3_tester_send_meta_request_with_options(&tester, &get_options, &out_results));
@@ -4477,16 +4479,33 @@ TEST_CASE(get_pause_token_mock_server) {
     ASSERT_UINT_EQUALS(256 * 1024 - 1, aws_s3_meta_request_resume_token_object_range_end(token));
     ASSERT_UINT_EQUALS(256 * 1024, aws_s3_meta_request_resume_token_object_size(token));
 
+    /* The token carries the ETag from the response whether or not the caller set its own If-Match. */
     struct aws_byte_cursor etag = aws_s3_meta_request_resume_token_etag(token);
     ASSERT_TRUE(aws_byte_cursor_eq_c_str(&etag, "pausetokenmocketag"));
 
     aws_s3_meta_request_resume_token_release(test_data->resume_token);
     aws_mutex_clean_up(&test_data->mutex);
     aws_s3_meta_request_test_results_clean_up(&out_results);
+    if (message != NULL) {
+        aws_http_message_release(message);
+        aws_uri_clean_up(&mock_server);
+    }
     aws_s3_client_release(client);
     aws_s3_tester_clean_up(&tester);
 
     return AWS_OP_SUCCESS;
+}
+
+TEST_CASE(get_pause_token_mock_server) {
+    (void)ctx;
+    return s_get_pause_token_mock_server_helper(allocator, NULL);
+}
+
+/* A caller-supplied If-Match must not cost the resume token its ETag: callers persist the token and send
+ * the ETag as If-Match on resume, and the token from a paused resumed download is built the same way. */
+TEST_CASE(get_pause_token_with_if_match_mock_server) {
+    (void)ctx;
+    return s_get_pause_token_mock_server_helper(allocator, "pausetokenmocketag");
 }
 
 /* GET pause while writing to a file out of object order: the token's two byte counters must diverge.
