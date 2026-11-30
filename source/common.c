@@ -322,6 +322,86 @@ static struct aws_log_subject_info_list s_common_log_subject_list = {
 
 static bool s_common_library_initialized = false;
 
+#ifdef AWS_OS_LINUX
+/*
+ * NUMA is funky and we can't rely on libnuma.so being available. We also don't want to take a hard dependency on it,
+ * try and load it if we can.
+ */
+static void s_load_numa(void) {
+    /* libnuma defines set_mempolicy() as a WEAK symbol. Loading into the global symbol table overwrites symbols and
+       assumptions due to the way loaders and dlload are often implemented and those symbols are defined by things
+       like libpthread.so on some unix distros. Sorry about the memory usage here, but it's our only safe choice.
+       Also, please don't do numa configurations if memory is your economic bottleneck. */
+    g_libnuma_handle = dlopen("libnuma.so", RTLD_LAZY | RTLD_LOCAL);
+
+    /* turns out so versioning is really inconsistent these days */
+    if (!g_libnuma_handle) {
+        g_libnuma_handle = dlopen("libnuma.so.1", RTLD_LAZY | RTLD_LOCAL);
+    }
+
+    if (!g_libnuma_handle) {
+        g_libnuma_handle = dlopen("libnuma.so.2", RTLD_LAZY | RTLD_LOCAL);
+    }
+
+    if (g_libnuma_handle) {
+        AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: libnuma.so loaded");
+        *(void **)(&g_set_mempolicy_ptr) = dlsym(g_libnuma_handle, "set_mempolicy");
+        if (g_set_mempolicy_ptr) {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: set_mempolicy() loaded");
+        } else {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: set_mempolicy() failed to load");
+        }
+
+        *(void **)(&g_numa_available_ptr) = dlsym(g_libnuma_handle, "numa_available");
+        if (g_numa_available_ptr) {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_available() loaded");
+        } else {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_available() failed to load");
+        }
+        if (g_numa_available_ptr == NULL) {
+            AWS_LOGF_INFO(
+                AWS_LS_COMMON_GENERAL,
+                "static: numa_available() is not available. Skip loading the other numa functions.");
+            return;
+        }
+
+        if (g_numa_available_ptr() == -1) {
+            AWS_LOGF_INFO(
+                AWS_LS_COMMON_GENERAL,
+                "static: numa_available() returns -1, numa functions are not available. Skip loading the other "
+                "numa functions.");
+            return;
+        }
+
+        /* NUMA is available, now determine which functions are actually usable. */
+
+        *(void **)(&g_numa_num_configured_nodes_ptr) = dlsym(g_libnuma_handle, "numa_num_configured_nodes");
+        if (g_numa_num_configured_nodes_ptr) {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_num_configured_nodes() loaded");
+        } else {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_num_configured_nodes() failed to load");
+        }
+
+        *(void **)(&g_numa_num_possible_cpus_ptr) = dlsym(g_libnuma_handle, "numa_num_possible_cpus");
+        if (g_numa_num_possible_cpus_ptr) {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_num_possible_cpus() loaded");
+        } else {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_num_possible_cpus() failed to load");
+        }
+
+        *(void **)(&g_numa_node_of_cpu_ptr) = dlsym(g_libnuma_handle, "numa_node_of_cpu");
+        if (g_numa_node_of_cpu_ptr) {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_node_of_cpu() loaded");
+        } else {
+            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_node_of_cpu() failed to load");
+        }
+
+    } else {
+        AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: libnuma.so failed to load");
+    }
+}
+#endif
+
 void aws_common_library_init(struct aws_allocator *allocator) {
     (void)allocator;
 
@@ -340,72 +420,9 @@ void aws_common_library_init(struct aws_allocator *allocator) {
             (void)aws_cpu_has_feature((enum aws_cpu_feature_name)feature);
         }
         aws_encoding_module_init();
-
-/* NUMA is funky and we can't rely on libnuma.so being available. We also don't want to take a hard dependency on it,
- * try and load it if we can. */
 #ifdef AWS_OS_LINUX
-        /* libnuma defines set_mempolicy() as a WEAK symbol. Loading into the global symbol table overwrites symbols and
-           assumptions due to the way loaders and dlload are often implemented and those symbols are defined by things
-           like libpthread.so on some unix distros. Sorry about the memory usage here, but it's our only safe choice.
-           Also, please don't do numa configurations if memory is your economic bottleneck. */
-        g_libnuma_handle = dlopen("libnuma.so", RTLD_LAZY | RTLD_LOCAL);
-
-        /* turns out so versioning is really inconsistent these days */
-        if (!g_libnuma_handle) {
-            g_libnuma_handle = dlopen("libnuma.so.1", RTLD_LAZY | RTLD_LOCAL);
-        }
-
-        if (!g_libnuma_handle) {
-            g_libnuma_handle = dlopen("libnuma.so.2", RTLD_LAZY | RTLD_LOCAL);
-        }
-
-        if (g_libnuma_handle) {
-            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: libnuma.so loaded");
-            *(void **)(&g_set_mempolicy_ptr) = dlsym(g_libnuma_handle, "set_mempolicy");
-            if (g_set_mempolicy_ptr) {
-                AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: set_mempolicy() loaded");
-            } else {
-                AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: set_mempolicy() failed to load");
-            }
-
-            *(void **)(&g_numa_available_ptr) = dlsym(g_libnuma_handle, "numa_available");
-            if (g_numa_available_ptr) {
-                AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_available() loaded");
-            } else {
-                AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_available() failed to load");
-            }
-            if (g_numa_available_ptr() == -1) {
-                AWS_LOGF_INFO(
-                    AWS_LS_COMMON_GENERAL,
-                    "static: numa_available() returns -1, numa functions are not available. Skip loading the other "
-                    "numa functions.");
-            } else {
-                *(void **)(&g_numa_num_configured_nodes_ptr) = dlsym(g_libnuma_handle, "numa_num_configured_nodes");
-                if (g_numa_num_configured_nodes_ptr) {
-                    AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_num_configured_nodes() loaded");
-                } else {
-                    AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_num_configured_nodes() failed to load");
-                }
-
-                *(void **)(&g_numa_num_possible_cpus_ptr) = dlsym(g_libnuma_handle, "numa_num_possible_cpus");
-                if (g_numa_num_possible_cpus_ptr) {
-                    AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_num_possible_cpus() loaded");
-                } else {
-                    AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_num_possible_cpus() failed to load");
-                }
-
-                *(void **)(&g_numa_node_of_cpu_ptr) = dlsym(g_libnuma_handle, "numa_node_of_cpu");
-                if (g_numa_node_of_cpu_ptr) {
-                    AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_node_of_cpu() loaded");
-                } else {
-                    AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: numa_node_of_cpu() failed to load");
-                }
-            }
-
-        } else {
-            AWS_LOGF_INFO(AWS_LS_COMMON_GENERAL, "static: libnuma.so failed to load");
-        }
-#endif
+        s_load_numa();
+#endif /* AWS_OS_LINUX */
     }
 }
 
