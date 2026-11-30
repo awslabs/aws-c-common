@@ -1894,8 +1894,8 @@ finish:
 
 bool aws_s3_meta_request_should_use_upload_part_timeout(const struct aws_s3_meta_request *meta_request) {
     /* S3 Express returns a random ETag for each upload */
-    return !meta_request->client->disable_retries && !meta_request->is_express &&
-           !meta_request->has_nondeterministic_part_etags;
+    return meta_request->type == AWS_S3_META_REQUEST_TYPE_PUT_OBJECT && !meta_request->client->disable_retries &&
+           !meta_request->is_express && !meta_request->has_nondeterministic_part_etags;
 }
 
 void aws_s3_meta_request_send_request(struct aws_s3_meta_request *meta_request, struct aws_s3_connection *connection) {

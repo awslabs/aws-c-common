@@ -4,6 +4,7 @@
  */
 
 #include "aws/s3/private/s3_client_impl.h"
+#include "aws/s3/private/s3_meta_request_impl.h"
 #include "aws/s3/private/s3_request.h"
 #include "aws/s3/private/s3_util.h"
 #include "s3_tester.h"
@@ -320,6 +321,47 @@ TEST_CASE(client_update_upload_part_timeout) {
         ASSERT_TRUE(client->synced_data.upload_part_stats.stop_timeout);
     }
 
+    aws_s3_client_release(client);
+    aws_s3_tester_clean_up(&tester);
+    return AWS_OP_SUCCESS;
+}
+
+/* The UploadPart timeout is only used when the part can be uploaded again, and every upload of it gets the same ETag */
+TEST_CASE(meta_request_should_use_upload_part_timeout) {
+    (void)ctx;
+    struct aws_s3_tester tester;
+    AWS_ZERO_STRUCT(tester);
+    ASSERT_SUCCESS(aws_s3_tester_init(allocator, &tester));
+    struct aws_s3_meta_request_options options = {
+        .type = AWS_S3_META_REQUEST_TYPE_PUT_OBJECT,
+    };
+    struct aws_s3_meta_request *meta_request = aws_s3_tester_mock_meta_request_new_with_options(&tester, &options);
+    ASSERT_NOT_NULL(meta_request);
+    struct aws_s3_client *client = aws_s3_tester_mock_client_new(&tester);
+    ASSERT_NOT_NULL(client);
+    meta_request->client = aws_s3_client_acquire(client);
+
+    ASSERT_TRUE(aws_s3_meta_request_should_use_upload_part_timeout(meta_request));
+
+    /* An UploadPart sent as a DEFAULT meta request may belong to an upload of any encryption */
+    meta_request->type = AWS_S3_META_REQUEST_TYPE_DEFAULT;
+    ASSERT_FALSE(aws_s3_meta_request_should_use_upload_part_timeout(meta_request));
+    meta_request->type = AWS_S3_META_REQUEST_TYPE_PUT_OBJECT;
+
+    /* S3 Express returns a random ETag for each upload */
+    meta_request->is_express = true;
+    ASSERT_FALSE(aws_s3_meta_request_should_use_upload_part_timeout(meta_request));
+    meta_request->is_express = false;
+
+    /* So do SSE-KMS, DSSE-KMS and SSE-C uploads */
+    meta_request->has_nondeterministic_part_etags = true;
+    ASSERT_FALSE(aws_s3_meta_request_should_use_upload_part_timeout(meta_request));
+    meta_request->has_nondeterministic_part_etags = false;
+
+    client->disable_retries = true;
+    ASSERT_FALSE(aws_s3_meta_request_should_use_upload_part_timeout(meta_request));
+
+    aws_s3_meta_request_release(meta_request);
     aws_s3_client_release(client);
     aws_s3_tester_clean_up(&tester);
     return AWS_OP_SUCCESS;

@@ -1,0 +1,13 @@
+{
+    "status": 200,
+    "headers": {"Connection": "keep-alive"},
+    "body": [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<ListPartsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">",
+      "<Bucket>example-bucket</Bucket>",
+      "<Key>example-object</Key>",
+      "<UploadId>upload_id</UploadId>",
+      "<IsTruncated>false</IsTruncated>",
+    "</ListPartsResult>"
+    ]
+  }

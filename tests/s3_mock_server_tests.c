@@ -5540,3 +5540,189 @@ TEST_CASE(request_timeout_error_mock_server) {
 
     return AWS_OP_SUCCESS;
 }
+
+/* Counts a meta request's UploadPart attempts, and those sent with the first-byte timeout */
+struct upload_part_timeout_tester {
+    size_t num_attempts;
+    size_t num_attempts_with_timeout;
+};
+
+/* Patched http_connection_make_request that records whether each UploadPart attempt has a first-byte timeout */
+static struct aws_http_stream *s_upload_part_timeout_make_request(
+    struct aws_http_connection *client_connection,
+    const struct aws_http_make_request_options *options) {
+
+    struct aws_s3_connection *connection = options->user_data;
+    struct aws_s3_request *request = connection->request;
+    struct aws_s3_tester *tester = request->meta_request->client->shutdown_callback_user_data;
+    struct upload_part_timeout_tester *timeout_tester = tester->user_data;
+
+    if (request->request_type == AWS_S3_REQUEST_TYPE_UPLOAD_PART) {
+        aws_s3_tester_lock_synced_data(tester);
+        ++timeout_tester->num_attempts;
+        if (options->response_first_byte_timeout_ms != 0) {
+            ++timeout_tester->num_attempts_with_timeout;
+        }
+        aws_s3_tester_unlock_synced_data(tester);
+    }
+
+    return aws_http_connection_make_request(client_connection, options);
+}
+
+struct upload_part_timeout_test_options {
+    /* The mock server picks the CreateMultipartUpload response, or the ListParts response when resuming, by path */
+    const char *object_path;
+    enum aws_s3_tester_sse_type sse_type;
+    /* Resume the upload from a token, so it skips CreateMultipartUpload */
+    bool resume;
+    /* Send one UploadPart as a DEFAULT meta request, as SDKs do for a caller's own multipart upload */
+    bool default_upload_part;
+    bool expect_timeout;
+};
+
+/* Uploads 5 MiB parts and checks whether they use the first-byte timeout, which gives up on a part that was fully sent
+ * and uploads it again */
+static int s_test_upload_part_timeout_mock_server(
+    struct aws_allocator *allocator,
+    const struct upload_part_timeout_test_options *options) {
+
+    struct aws_s3_tester tester;
+    ASSERT_SUCCESS(aws_s3_tester_init(allocator, &tester));
+    struct aws_s3_tester_client_options client_options = {
+        .part_size = MB_TO_BYTES(5),
+        .tls_usage = AWS_S3_TLS_DISABLED,
+    };
+    struct aws_s3_client *client = NULL;
+    ASSERT_SUCCESS(aws_s3_tester_client_new(&tester, &client_options, &client));
+
+    /* The client only sets a timeout once enough parts have completed to tell how long they take. Set one now, so every
+     * UploadPart gets it unless the meta request opts out. */
+    aws_atomic_store_int(&client->upload_timeout_ms, 1000);
+
+    struct aws_s3_client_vtable *patched_client_vtable = aws_s3_tester_patch_client_vtable(&tester, client, NULL);
+    patched_client_vtable->http_connection_make_request = s_upload_part_timeout_make_request;
+    struct upload_part_timeout_tester timeout_tester;
+    AWS_ZERO_STRUCT(timeout_tester);
+    tester.user_data = &timeout_tester;
+
+    uint32_t num_parts = options->default_upload_part ? 1 : 2;
+
+    struct aws_s3_meta_request_resume_token *resume_token = NULL;
+    if (options->resume) {
+        struct aws_s3_upload_resume_token_options token_options = {
+            .upload_id = aws_byte_cursor_from_c_str("upload_id"),
+            .part_size = client_options.part_size,
+            .total_num_parts = num_parts,
+        };
+        resume_token = aws_s3_meta_request_resume_token_new_upload(allocator, &token_options);
+    }
+
+    struct aws_s3_tester_meta_request_options put_options = {
+        .allocator = allocator,
+        .meta_request_type = AWS_S3_META_REQUEST_TYPE_PUT_OBJECT,
+        .client = client,
+        .checksum_algorithm = AWS_SCA_CRC32,
+        .validate_get_response_checksum = false,
+        .put_options =
+            {
+                .object_size_mb = num_parts * 5,
+                .object_path_override = aws_byte_cursor_from_c_str(options->object_path),
+                .resume_token = resume_token,
+            },
+        .sse_type = options->sse_type,
+        .mock_server = true,
+        /* Checked below instead, as the mock CompleteMultipartUpload response doesn't echo the SSE headers that the
+         * default validation looks for */
+        .validate_type = AWS_S3_TESTER_VALIDATE_TYPE_NO_VALIDATE,
+    };
+    if (options->default_upload_part) {
+        put_options.meta_request_type = AWS_S3_META_REQUEST_TYPE_DEFAULT;
+        put_options.default_type_options.mode = AWS_S3_TESTER_DEFAULT_TYPE_MODE_PUT;
+        put_options.default_type_options.operation_name = aws_byte_cursor_from_c_str("UploadPart");
+    }
+    struct aws_s3_meta_request_test_results out_results;
+    aws_s3_meta_request_test_results_init(&out_results, allocator);
+    ASSERT_SUCCESS(aws_s3_tester_send_meta_request_with_options(&tester, &put_options, &out_results));
+    ASSERT_INT_EQUALS(AWS_ERROR_SUCCESS, out_results.finished_error_code);
+
+    /* At least one attempt per part. A slow mock server under load can force a retry. */
+    ASSERT_TRUE(timeout_tester.num_attempts >= num_parts);
+    if (options->expect_timeout) {
+        ASSERT_UINT_EQUALS(timeout_tester.num_attempts, timeout_tester.num_attempts_with_timeout);
+    } else {
+        ASSERT_UINT_EQUALS(0, timeout_tester.num_attempts_with_timeout);
+    }
+
+    aws_s3_meta_request_test_results_clean_up(&out_results);
+    aws_s3_meta_request_resume_token_release(resume_token);
+    aws_s3_client_release(client);
+    aws_s3_tester_clean_up(&tester);
+
+    return AWS_OP_SUCCESS;
+}
+
+/* S3 reports SSE-S3, the default encryption for every bucket, as AES256. Its part ETags are still the MD5 of the part
+ * data, so the timeout is kept. */
+TEST_CASE(upload_part_timeout_sse_s3_mock_server) {
+    (void)ctx;
+    struct upload_part_timeout_test_options options = {
+        .object_path = "/upload_part_timeout_sse_s3",
+        .expect_timeout = true,
+    };
+    return s_test_upload_part_timeout_mock_server(allocator, &options);
+}
+
+/* The request has no SSE headers. Only the CreateMultipartUpload response shows the bucket's default SSE-KMS. */
+TEST_CASE(upload_part_timeout_skipped_sse_kms_mock_server) {
+    (void)ctx;
+    struct upload_part_timeout_test_options options = {
+        .object_path = "/upload_part_timeout_sse_kms",
+        .expect_timeout = false,
+    };
+    return s_test_upload_part_timeout_mock_server(allocator, &options);
+}
+
+/* Same as above, for the bucket's default DSSE-KMS */
+TEST_CASE(upload_part_timeout_skipped_dsse_kms_mock_server) {
+    (void)ctx;
+    struct upload_part_timeout_test_options options = {
+        .object_path = "/upload_part_timeout_dsse_kms",
+        .expect_timeout = false,
+    };
+    return s_test_upload_part_timeout_mock_server(allocator, &options);
+}
+
+/* The mock CreateMultipartUpload response doesn't echo SSE-C, so only the request headers show it */
+TEST_CASE(upload_part_timeout_skipped_sse_c_mock_server) {
+    (void)ctx;
+    struct upload_part_timeout_test_options options = {
+        .object_path = "/upload_part_timeout_sse_c",
+        .sse_type = AWS_S3_TESTER_SSE_C_AES256,
+        .expect_timeout = false,
+    };
+    return s_test_upload_part_timeout_mock_server(allocator, &options);
+}
+
+/* A resumed upload skips CreateMultipartUpload, so nothing shows its encryption. It may be the bucket's default
+ * SSE-KMS.
+ */
+TEST_CASE(upload_part_timeout_skipped_resume_mock_server) {
+    (void)ctx;
+    struct upload_part_timeout_test_options options = {
+        .object_path = "/upload_part_timeout_resume",
+        .resume = true,
+        .expect_timeout = false,
+    };
+    return s_test_upload_part_timeout_mock_server(allocator, &options);
+}
+
+/* An UploadPart sent as a DEFAULT meta request may be part of an SSE-KMS upload, which its headers don't show */
+TEST_CASE(upload_part_timeout_skipped_default_upload_part_mock_server) {
+    (void)ctx;
+    struct upload_part_timeout_test_options options = {
+        .object_path = "/upload_part_timeout_default_upload_part?partNumber=1&uploadId=upload_id",
+        .default_upload_part = true,
+        .expect_timeout = false,
+    };
+    return s_test_upload_part_timeout_mock_server(allocator, &options);
+}

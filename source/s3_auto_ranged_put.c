@@ -526,8 +526,11 @@ struct aws_s3_meta_request *aws_s3_meta_request_auto_ranged_put_new(
     auto_ranged_put->threaded_update_data.next_part_number = 1;
     auto_ranged_put->synced_data.is_body_stream_at_end = false;
 
-    /* Covers uploads resumed from a token, which skip CreateMultipartUpload. Otherwise, its response tells us. */
+    /* A resumed upload skips CreateMultipartUpload, whose response shows the encryption S3 applied. Its request headers
+     * can't stand in for it: a bucket's default encryption never appears there, and a resume may leave out SSE-KMS
+     * headers, which UploadPart doesn't send. So assume any resumed upload's part ETags differ. */
     auto_ranged_put->base.has_nondeterministic_part_etags =
+        options->resume_token != NULL ||
         s_headers_imply_nondeterministic_part_etags(aws_http_message_get_const_headers(options->message));
 
     uint32_t initial_num_parts = auto_ranged_put->has_content_length ? num_parts : s_unknown_length_default_num_parts;
