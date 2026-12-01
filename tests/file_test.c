@@ -13,6 +13,10 @@
 
 #include <aws/testing/aws_test_harness.h>
 
+#ifdef _WIN32
+#    include <share.h>
+#endif
+
 static int s_aws_fopen_test_helper(char *file_path, char *content) {
     char read_result[100];
     AWS_ZERO_ARRAY(read_result);
@@ -94,6 +98,62 @@ static int s_aws_fopen_ascii_test_fn(struct aws_allocator *allocator, void *ctx)
 }
 
 AWS_TEST_CASE(aws_fopen_ascii_test, s_aws_fopen_ascii_test_fn)
+
+/* Opens the file for appending the way another program's writer would, allowing others to read and
+ * write. On Windows this is the share mode the Event Log service uses for an active .evtx. This
+ * deliberately avoids aws_fopen so the test does not depend on the share mode of its write modes. */
+static FILE *s_open_sharing_writer(const char *file_path) {
+#ifdef _WIN32
+    return _fsopen(file_path, "ab", _SH_DENYNO);
+#else
+    return fopen(file_path, "ab");
+#endif
+}
+
+/* A read-only open must succeed while another process has the file open for writing, and that
+ * writer must be able to open the file while we have it open for reading. POSIX fopen always allows
+ * this. On Windows, aws_fopen used to deny other writers, so uploading an active log failed with a
+ * sharing violation that surfaced as AWS_ERROR_NO_PERMISSION. */
+static int s_aws_fopen_read_while_open_for_write_test_fn(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+
+    char file_path_cstr[] = "aws_fopen_read_while_open_for_write.txt";
+    char content[] = "samples";
+    size_t content_len = sizeof(content) - 1;
+    char read_result[sizeof(content)];
+
+    FILE *create = aws_fopen(file_path_cstr, "wb");
+    ASSERT_NOT_NULL(create);
+    ASSERT_UINT_EQUALS(content_len, fwrite(content, sizeof(char), content_len, create));
+    fclose(create);
+
+    /* Writer first, then reader. */
+    FILE *writer = s_open_sharing_writer(file_path_cstr);
+    ASSERT_NOT_NULL(writer);
+    FILE *reader = aws_fopen(file_path_cstr, "rb");
+    ASSERT_NOT_NULL(reader);
+    AWS_ZERO_ARRAY(read_result);
+    ASSERT_UINT_EQUALS(content_len, fread(read_result, sizeof(char), content_len, reader));
+    ASSERT_BIN_ARRAYS_EQUALS(content, content_len, read_result, content_len);
+    fclose(reader);
+    fclose(writer);
+
+    /* Reader first, then writer. */
+    reader = aws_fopen(file_path_cstr, "rb");
+    ASSERT_NOT_NULL(reader);
+    writer = s_open_sharing_writer(file_path_cstr);
+    ASSERT_NOT_NULL(writer);
+    fclose(writer);
+    fclose(reader);
+
+    struct aws_string *file_path = aws_string_new_from_c_str(allocator, file_path_cstr);
+    ASSERT_SUCCESS(aws_file_delete(file_path));
+    aws_string_destroy(file_path);
+
+    return AWS_OP_SUCCESS;
+}
+
+AWS_TEST_CASE(aws_fopen_read_while_open_for_write_test, s_aws_fopen_read_while_open_for_write_test_fn)
 
 struct directory_traversal_test_data {
     bool child_dir_verified;
