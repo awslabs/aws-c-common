@@ -52,21 +52,50 @@ FILE *aws_fopen_safe(const struct aws_string *file_path, const struct aws_string
     struct aws_wstring *w_file_path = aws_string_convert_to_wstring(aws_default_allocator(), file_path);
     struct aws_wstring *w_mode = aws_string_convert_to_wstring(aws_default_allocator(), mode);
 
+    /* _wfopen_s always opens with a share mode that denies writers, so a read fails with a sharing
+     * violation when another process already has the file open for writing (an active log, for
+     * example). POSIX fopen never fails that way. Read-only opens use _wfsopen with _SH_DENYNO to
+     * match POSIX. Modes that write keep _wfopen_s and its existing sharing behavior. */
+    const char *mode_cstr = aws_string_c_str(mode);
+    bool read_only = mode_cstr[0] == 'r' && strchr(mode_cstr, '+') == NULL;
+
     FILE *file = NULL;
-    errno_t error = _wfopen_s(&file, aws_wstring_c_str(w_file_path), aws_wstring_c_str(w_mode));
+    errno_t error = 0;
+    /* Clear both so a failure that doesn't set them can't report a stale value from an earlier call. */
+    errno = 0;
+    _doserrno = 0;
+    if (read_only) {
+        file = _wfsopen(aws_wstring_c_str(w_file_path), aws_wstring_c_str(w_mode), _SH_DENYNO);
+        /* _wfsopen reports failure through errno. */
+        error = file == NULL ? errno : 0;
+    } else {
+        error = _wfopen_s(&file, aws_wstring_c_str(w_file_path), aws_wstring_c_str(w_mode));
+    }
+    /* The OS error code behind errno. Read it before anything else can overwrite it. */
+    unsigned long win32_error = _doserrno;
     aws_wstring_destroy(w_mode);
     aws_wstring_destroy(w_file_path);
 
-    if (error) {
+    if (file == NULL) {
+        /* An errno of 0 (the CRT failed without setting it) is not in the translation table, so it raises
+         * AWS_ERROR_FILE_OPEN_FAILURE. */
         aws_translate_and_raise_io_error_or(error, AWS_ERROR_FILE_OPEN_FAILURE);
+        /* The C runtime maps a sharing violation to EACCES, which reads like a permissions problem.
+         * Say what actually happened. */
+        const char *hint =
+            win32_error == ERROR_SHARING_VIOLATION
+                ? " (sharing violation: another process has the file open and does not allow this access)"
+                : "";
         AWS_LOGF_ERROR(
             AWS_LS_COMMON_IO,
-            "static: Failed to open file. path:'%s' mode:'%s' errno:%d aws-error:%d(%s)",
+            "static: Failed to open file. path:'%s' mode:'%s' errno:%d win32-error:%lu aws-error:%d(%s)%s",
             aws_string_c_str(file_path),
-            aws_string_c_str(mode),
+            mode_cstr,
             error,
+            win32_error,
             aws_last_error(),
-            aws_error_name(aws_last_error()));
+            aws_error_name(aws_last_error()),
+            hint);
     }
 
     return file;
