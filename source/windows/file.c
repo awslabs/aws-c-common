@@ -66,10 +66,8 @@ FILE *aws_fopen_safe(const struct aws_string *file_path, const struct aws_string
     _doserrno = 0;
     if (read_only) {
         file = _wfsopen(aws_wstring_c_str(w_file_path), aws_wstring_c_str(w_mode), _SH_DENYNO);
-        if (file == NULL) {
-            /* _wfsopen reports failure through errno. Fall back in case the CRT left it unset. */
-            error = errno != 0 ? errno : EINVAL;
-        }
+        /* _wfsopen reports failure through errno. */
+        error = file == NULL ? errno : 0;
     } else {
         error = _wfopen_s(&file, aws_wstring_c_str(w_file_path), aws_wstring_c_str(w_mode));
     }
@@ -78,7 +76,9 @@ FILE *aws_fopen_safe(const struct aws_string *file_path, const struct aws_string
     aws_wstring_destroy(w_mode);
     aws_wstring_destroy(w_file_path);
 
-    if (error) {
+    if (file == NULL) {
+        /* An errno of 0 (the CRT failed without setting it) is not in the translation table, so it raises
+         * AWS_ERROR_FILE_OPEN_FAILURE. */
         aws_translate_and_raise_io_error_or(error, AWS_ERROR_FILE_OPEN_FAILURE);
         /* The C runtime maps a sharing violation to EACCES, which reads like a permissions problem.
          * Say what actually happened. */
