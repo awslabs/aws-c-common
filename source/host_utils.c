@@ -4,50 +4,46 @@
  */
 #include <aws/common/host_utils.h>
 #include <aws/common/string.h>
-#include <inttypes.h>
-
-#ifdef _MSC_VER /* Disable sscanf warnings on windows. */
-#    pragma warning(disable : 4204)
-#    pragma warning(disable : 4706)
-#    pragma warning(disable : 4996)
-#endif
-
-/* 4 octets of 3 chars max + 3 separators + null terminator */
-#define AWS_IPV4_STR_LEN 16
-#define IP_CHAR_FMT "%03" SCNu16
 
 static bool s_is_ipv6_char(uint8_t value) {
     return aws_isxdigit(value) || value == ':';
 }
 
+/*
+ * IPv4 format: exactly 4 decimal octets separated by dots, each 1-3 digits with a value of 0-255, and nothing else in
+ * the cursor. Leading zeros within an octet are accepted, as before.
+ * This is a byte loop rather than sscanf, because sscanf's %hu skips leading whitespace and accepts a sign.
+ */
 bool aws_host_utils_is_ipv4(struct aws_byte_cursor host) {
-    if (host.len > AWS_IPV4_STR_LEN - 1) {
-        return false;
-    }
+    size_t octet_count = 0;
+    size_t i = 0;
 
-    char copy[AWS_IPV4_STR_LEN] = {0};
-    memcpy(copy, host.ptr, host.len);
+    while (octet_count < 4) {
+        if (octet_count > 0) {
+            if (i >= host.len || host.ptr[i] != '.') {
+                return false;
+            }
+            ++i;
+        }
 
-    uint16_t octet[4] = {0};
-    char remainder[2] = {0};
-    if (4 != sscanf(
-                 copy,
-                 IP_CHAR_FMT "." IP_CHAR_FMT "." IP_CHAR_FMT "." IP_CHAR_FMT "%1s",
-                 &octet[0],
-                 &octet[1],
-                 &octet[2],
-                 &octet[3],
-                 remainder)) {
-        return false;
-    }
+        size_t digit_count = 0;
+        uint32_t value = 0;
+        while (i < host.len && aws_isdigit(host.ptr[i])) {
+            if (++digit_count > 3) {
+                return false;
+            }
+            value = value * 10 + (uint32_t)(host.ptr[i] - '0');
+            ++i;
+        }
 
-    for (size_t i = 0; i < 4; ++i) {
-        if (octet[i] > 255) {
+        if (digit_count == 0 || value > 255) {
             return false;
         }
+        ++octet_count;
     }
 
-    return true;
+    /* The whole cursor must be used up. */
+    return i == host.len;
 }
 
 /* actual encoding is %25, but % is omitted for simplicity, since split removes it */
@@ -87,6 +83,7 @@ bool aws_host_utils_is_ipv6(struct aws_byte_cursor host, bool is_uri_encoded) {
     }
 
     uint8_t group_count = 1; /* string itself is the first group and then every new : we encounter is new group */
+    uint8_t explicit_group_count = 0; /* groups that contain at least one digit */
     uint8_t digit_count = 0;
     bool has_double_colon = false;
 
@@ -103,6 +100,9 @@ bool aws_host_utils_is_ipv6(struct aws_byte_cursor host, bool is_uri_encoded) {
                 --group_count; /* avoid double counting groups */
             }
         } else {
+            if (digit_count == 0) {
+                ++explicit_group_count;
+            }
             ++digit_count;
         }
 
@@ -123,5 +123,6 @@ bool aws_host_utils_is_ipv6(struct aws_byte_cursor host, bool is_uri_encoded) {
         }
     }
 
-    return has_double_colon ? group_count <= 8 : group_count == 8;
+    /* "::" stands for at least one group of zeros, so with it there can be at most 7 explicit groups. */
+    return has_double_colon ? explicit_group_count <= 7 : group_count == 8;
 }
