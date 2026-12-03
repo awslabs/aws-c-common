@@ -29,6 +29,24 @@ static int s_test_is_ipv4(struct aws_allocator *allocator, void *ctx) {
     ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("127.0.0.1a")));
     ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("127.0.0.1011")));
 
+    /* The whole string must be four dot-separated octets: no whitespace, signs, or empty octets. */
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str(" 1.2.3.4")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("1.2.3.4 ")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("1.2.3.4\n")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("1. 2.3.4")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("+1.2.3.4")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("1.2.3.-0")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("1..2.3")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("1.2.3.")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str(".1.2.3")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("1.2.3.4.5")));
+    ASSERT_FALSE(aws_host_utils_is_ipv4(aws_byte_cursor_from_c_str("1.2.3.0256")));
+
+    /* The cursor isn't null-terminated: only its bytes count. */
+    struct aws_byte_cursor prefix = aws_byte_cursor_from_c_str("1.2.3.4.5");
+    prefix.len = 7;
+    ASSERT_TRUE(aws_host_utils_is_ipv4(prefix));
+
     return AWS_OP_SUCCESS;
 }
 
@@ -75,6 +93,12 @@ static int s_test_is_ipv6(struct aws_allocator *allocator, void *ctx) {
     ASSERT_FALSE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("z001::8a2e::8745"), false));
     ASSERT_FALSE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("1:2:3:4:5:6:7:8::"), false));
     ASSERT_FALSE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("::1:2:3:4:5:6:7:8"), false));
+    /* "::" stands for at least one zero group, so it can't appear with 8 explicit groups. */
+    ASSERT_FALSE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("1:2:3:4::5:6:7:8"), false));
+    ASSERT_FALSE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("1::2:3:4:5:6:7:8"), false));
+    ASSERT_FALSE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("1:2:3:4:5:6:7::8"), false));
+    ASSERT_TRUE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("1:2:3::5:6:7:8"), false));
+    ASSERT_TRUE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("1::3:4:5:6:7:8"), false));
 
     ASSERT_FALSE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("fe80::1%en0"), true));
     ASSERT_FALSE(aws_host_utils_is_ipv6(aws_byte_cursor_from_c_str("fe80::1%24en0"), true));
