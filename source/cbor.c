@@ -231,7 +231,11 @@ static void s_be_decrement(uint8_t *bytes, size_t len) {
     }
 }
 
-void aws_cbor_encoder_write_big_integer(struct aws_cbor_encoder *encoder, const struct aws_big_integer *value) {
+/* When compact, a value that fits in 64 bits is written as a plain integer instead of a bignum. */
+static void s_cbor_encoder_write_big_integer(
+    struct aws_cbor_encoder *encoder,
+    const struct aws_big_integer *value,
+    bool compact) {
     bool is_negative = aws_big_integer_get_sign(value) < 0;
 
     struct aws_byte_buf buf;
@@ -250,7 +254,7 @@ void aws_cbor_encoder_write_big_integer(struct aws_cbor_encoder *encoder, const 
         aws_byte_cursor_advance(&magnitude, 1);
     }
 
-    if (magnitude.len <= sizeof(uint64_t)) {
+    if (compact && magnitude.len <= sizeof(uint64_t)) {
         uint64_t n = 0;
         for (size_t i = 0; i < magnitude.len; ++i) {
             n = (n << 8) | magnitude.ptr[i];
@@ -268,6 +272,10 @@ void aws_cbor_encoder_write_big_integer(struct aws_cbor_encoder *encoder, const 
     aws_byte_buf_clean_up(&buf);
 }
 
+void aws_cbor_encoder_write_big_integer(struct aws_cbor_encoder *encoder, const struct aws_big_integer *value) {
+    s_cbor_encoder_write_big_integer(encoder, value, false);
+}
+
 void aws_cbor_encoder_write_big_decimal(struct aws_cbor_encoder *encoder, const struct aws_big_decimal *value) {
     int64_t exponent = aws_big_decimal_get_exponent(value);
 
@@ -279,7 +287,7 @@ void aws_cbor_encoder_write_big_decimal(struct aws_cbor_encoder *encoder, const 
     } else {
         aws_cbor_encoder_write_uint(encoder, (uint64_t)exponent);
     }
-    aws_cbor_encoder_write_big_integer(encoder, aws_big_decimal_get_mantissa(value));
+    s_cbor_encoder_write_big_integer(encoder, aws_big_decimal_get_mantissa(value), true);
 }
 
 static void s_cbor_encoder_write_type_only(struct aws_cbor_encoder *encoder, enum aws_cbor_type type) {

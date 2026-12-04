@@ -211,10 +211,10 @@ AWS_COMMON_API
 void aws_cbor_encoder_write_tag(struct aws_cbor_encoder *encoder, uint64_t tag_number);
 
 /**
- * @brief Encode an arbitrary-precision integer, using the preferred serialization of RFC8949 section 3.4.3: a value
- * in the range [-2^64, 2^64 - 1] is encoded as AWS_CBOR_TYPE_UINT or AWS_CBOR_TYPE_NEGINT, and anything outside it as
- * AWS_CBOR_TAG_UNSIGNED_BIGNUM or AWS_CBOR_TAG_NEGATIVE_BIGNUM followed by the big-endian bytes of the magnitude
- * (for a negative value `v`, the magnitude of `-1 - v`) with no leading zeros.
+ * @brief Encode an arbitrary-precision integer as a bignum (RFC8949 section 3.4.3): AWS_CBOR_TAG_UNSIGNED_BIGNUM or
+ * AWS_CBOR_TAG_NEGATIVE_BIGNUM followed by the big-endian bytes of the magnitude (for a negative value `v`, the
+ * magnitude of `-1 - v`) with no leading zeros. Every value is tagged, including one that fits a plain integer, as the
+ * Smithy RPC v2 CBOR protocol requires for bigInteger. Zero and -1 have an empty byte string.
  *
  * Like the other encoder functions, this aborts if memory for the encoder buffer or a temporary cannot be allocated.
  *
@@ -227,7 +227,8 @@ void aws_cbor_encoder_write_big_integer(struct aws_cbor_encoder *encoder, const 
 /**
  * @brief Encode an arbitrary-precision decimal as a decimal fraction (RFC8949 section 3.4.4):
  * AWS_CBOR_TAG_DECIMAL_FRACTION followed by a 2-element array of the exponent, as AWS_CBOR_TYPE_UINT or
- * AWS_CBOR_TYPE_NEGINT, and the mantissa, encoded as in aws_cbor_encoder_write_big_integer(). The scale of the value
+ * AWS_CBOR_TYPE_NEGINT, and the mantissa. A mantissa in the range [-2^64, 2^64 - 1] is encoded as AWS_CBOR_TYPE_UINT
+ * or AWS_CBOR_TYPE_NEGINT, and anything outside it as in aws_cbor_encoder_write_big_integer(). The scale of the value
  * is preserved, 150e-2 is not reduced to 15e-1.
  *
  * @param encoder
