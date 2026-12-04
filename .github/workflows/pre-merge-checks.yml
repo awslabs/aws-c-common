@@ -15,7 +15,7 @@ jobs:
       pull-requests: write
       id-token: write
       statuses: write
-    uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@sim/premerge-v2
+    uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@sim/premerge-v4
     with:
       lib-name: aws-c-common
     secrets:
