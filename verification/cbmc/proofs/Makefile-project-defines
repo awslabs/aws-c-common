@@ -37,6 +37,9 @@ INCLUDES += -I$(SRCDIR)/include
 AWS_DEEP_CHECKS ?= 0
 DEFINES += -DAWS_DEEP_CHECKS=$(AWS_DEEP_CHECKS)
 
+# Compile proofs as C99 to match the library's C_STANDARD, independent of the compiler's default.
+COMPILE_FLAGS = -Wall -Werror -std=gnu99
+
 
 # Extra CBMC flags not enabled by Makefile.common
 # CHECKFLAGS += --enum-range-check
