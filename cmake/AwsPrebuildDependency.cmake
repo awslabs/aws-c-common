@@ -88,7 +88,7 @@ function(aws_prebuild_dependency)
     # On installing targets, CMake will just copy this prebuilt version to a designated installation directory.
     install(
         DIRECTORY ${depInstallDir}/
-        DESTINATION ${CMAKE_INSTALL_PREFIX}
+        DESTINATION .
     )
 endfunction()
 
