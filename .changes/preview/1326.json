@@ -1,0 +1,5 @@
+{
+  "pr": 1326,
+  "type": "fix",
+  "summary": "`aws_prebuild_dependency` installs the prebuilt dependency relative to the install prefix, so `cmake --install --prefix <dir>` and `DESTDIR` place it with everything else instead of in the configure-time prefix."
+}

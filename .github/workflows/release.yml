@@ -7,6 +7,14 @@ on:
         description: 'Compute and summarize the bump/version but do not commit, tag, or publish anything.'
         required: false
         default: 'false'
+      freeze-changelog:
+        description: 'Move every release outside the minor line being released from CHANGELOG.md into .changes/.'
+        required: false
+        default: 'false'
+      override-abi-check:
+        description: 'Skip the ABI check and decide the bump from PR labels only.'
+        required: false
+        default: 'false'
 
 env:
   PACKAGE_NAME: aws-c-common
@@ -38,3 +46,5 @@ jobs:
         with:
           lib-name: ${{ env.PACKAGE_NAME }}
           dry-run: ${{ inputs.dry-run }}
+          freeze-changelog: ${{ inputs.freeze-changelog }}
+          override-abi-check: ${{ inputs.override-abi-check }}
