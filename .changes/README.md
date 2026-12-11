@@ -1,52 +1,58 @@
 # Changelog fragments
 
-Individual changes are recorded here as JSON fragments — one per PR. The
-top-level [`CHANGELOG.md`](../CHANGELOG.md) is derived from these.
+Each customer-visible pull request adds one JSON fragment to `.changes/preview/`.
+A release rolls every fragment into a new section of [`CHANGELOG.md`](../CHANGELOG.md)
+and deletes the fragments, in the same commit as the version bump.
 
-## Directory layout
+## Pull request title
 
-```
-.changes/
-├── preview/                   # in-flight fragments, one JSON per PR
-├── latest/                    # active minor line
-│   └── <version>/  { *.json } # per-patch fragment dir (e.g. 0.30.0/, 0.30.1/)
-├── <M>.<N>.x/                 # frozen prior minor line
-│   ├── <M>.<N>.0/  { *.json }
-│   ├── <M>.<N>.1/  { *.json }
-│   └── CHANGELOG.md           # frozen snapshot for this minor line
-└── …
-```
+`<type>(<scope>)!: <summary>`, where `(<scope>)` and `!` are optional. GitHub's
+Revert button title, `Revert "<original title>"`, is accepted as a `revert`.
 
-## Fragment schema
+| Type | Use for | Fragment | Release section |
+|---|---|---|---|
+| `feat` | a new capability | required | Features |
+| `fix` | a bug fix | required | Fixes |
+| `change` | a behavior change that is neither, such as a new default | required | Changes |
+| `revert` | undoing a merged change | required | Reverts |
+| `chore` | anything else: CI, tests, docs, refactoring, changelog corrections | none | not rendered |
 
-Each fragment is `.changes/preview/<PR-number>.json` while in flight, then
-moves into `latest/<version>/` at release time.
+## Fragment
+
+`.changes/preview/<PR number>.json`, with exactly these fields:
 
 ```json
 {
-  "pr": 1212,
-  "type": "feat",
-  "summary": "Add an API for compact (dash-free) UUID-to-string conversion.",
-  "url": "https://github.com/awslabs/aws-c-common/pull/1212",
-  "notes": ""
+  "pr": 123,
+  "type": "fix",
+  "summary": "A customer-facing description of the change."
 }
 ```
 
-| Field | Values |
+| Field | Value |
 |---|---|
-| `pr` | PR number; also the filename |
-| `type` | `feat` \| `fix` \| `doc` \| `chore` \| `revert` |
-| `summary` | customer-facing one sentence |
-| `url` | link to the PR |
-| `notes` | optional extended notes |
+| `pr` | this pull request's number; must match the filename |
+| `type` | the type in the pull request title |
+| `summary` | one or two customer-facing sentences; Markdown is fine, links are not needed |
+
+The pre-merge check enforces the title format and, for every type except `chore`,
+exactly one new fragment at the pull request's own path with a matching type. It
+refuses changes to any other fragment. A `chore` may change anything under
+`.changes/`, which is how a wrong or reverted entry is corrected. When the fragment
+is missing, the check comments a template on the pull request.
+
+## Release
+
+- Fragments render under `## [<version>] — <date>`, newest release first, one
+  section per type. Entries from pull requests labelled `minor` render under
+  "Possible Breaking Changes" instead.
+- With `freeze-changelog`, every release outside the minor line being released
+  moves to `.changes/<oldest>-<newest>.md`, linked under "Earlier releases".
 
 ## Finding a change
 
 | You want | Look here |
 |---|---|
-| currently in-flight | `preview/*.json` on `main`, or the rendered view on the `docs` branch |
-| in the current minor line (`X.Y.*`) | root [`CHANGELOG.md`](../CHANGELOG.md) |
-| in a prior minor line (`A.B.*`) | `.changes/A.B.x/CHANGELOG.md` |
-| exact set for a tag | GitHub Release page for that tag |
-
-> Note: filesystem lex sort places `0.10.x/` before `0.2.x/`. The rendered `CHANGELOG.md` files are semver-sorted, so only raw `ls .changes/` looks out of order.
+| unreleased | `.changes/preview/*.json` on `main` |
+| released | [`CHANGELOG.md`](../CHANGELOG.md), or `.changes/<oldest>-<newest>.md` for frozen releases |
+| an exact tag | the GitHub release for that tag |
