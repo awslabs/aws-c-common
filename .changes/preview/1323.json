@@ -1,0 +1,5 @@
+{
+  "pr": 1323,
+  "type": "fix",
+  "summary": "`aws_host_utils_is_ipv4()` and `aws_host_utils_is_ipv6()` no longer accept strings that are not IP addresses. IPv4 rejects surrounding whitespace, signs and malformed octets, and IPv6 rejects eight explicit groups combined with `::`."
+}
