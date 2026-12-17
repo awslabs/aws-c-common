@@ -413,6 +413,31 @@ static bool s_skip_optional_fractional_seconds(struct aws_byte_cursor *str) {
     return true;
 }
 
+static bool s_is_leap_year(int year) {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+/* Returns true if tm_mon and tm_mday name a real day, so aws_timegm() doesn't roll them over */
+static bool s_is_valid_date(const struct tm *parsed_time) {
+    static const int s_days_in_month[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+
+    if (parsed_time->tm_mon < 0 || parsed_time->tm_mon > 11 || parsed_time->tm_mday < 1) {
+        return false;
+    }
+
+    int days_in_month = s_days_in_month[parsed_time->tm_mon];
+    if (parsed_time->tm_mon == 1 && s_is_leap_year(parsed_time->tm_year + 1900)) {
+        days_in_month = 29;
+    }
+
+    return parsed_time->tm_mday <= days_in_month;
+}
+
+/* Returns true if the time of day is in range. Second 60 is allowed for leap seconds (rfc3339#section-5.6) */
+static bool s_is_valid_time(const struct tm *parsed_time) {
+    return parsed_time->tm_hour <= 23 && parsed_time->tm_min <= 59 && parsed_time->tm_sec <= 60;
+}
+
 /* Parses ISO 8601, both extended and basic format are accepted.
  * Returns true if successful. */
 static bool s_parse_iso_8601(struct aws_byte_cursor str, struct tm *parsed_time, time_t *seconds_offset) {
@@ -443,6 +468,10 @@ static bool s_parse_iso_8601(struct aws_byte_cursor str, struct tm *parsed_time,
 
     /* read month-day */
     if (!s_read_n_digits(&str, 2, &parsed_time->tm_mday)) {
+        return false;
+    }
+
+    if (!s_is_valid_date(parsed_time)) {
         return false;
     }
 
@@ -480,6 +509,10 @@ static bool s_parse_iso_8601(struct aws_byte_cursor str, struct tm *parsed_time,
         return false;
     }
 
+    if (!s_is_valid_time(parsed_time)) {
+        return false;
+    }
+
     /* fractional seconds are optional (discard value since tm struct has no corresponding field) */
     if (!s_skip_optional_fractional_seconds(&str)) {
         return false;
@@ -491,8 +524,8 @@ static bool s_parse_iso_8601(struct aws_byte_cursor str, struct tm *parsed_time,
     }
 
     if (tolower(c) == 'z') {
-        /* Success! */
-        return true;
+        /* Success, as long as nothing follows */
+        return str.len == 0;
     }
 
     if (c != '+' && c != '-') {
@@ -513,6 +546,10 @@ static bool s_parse_iso_8601(struct aws_byte_cursor str, struct tm *parsed_time,
     /* read minutes offset */
     int minutes_offset = 0;
     if (!s_read_n_digits(&str, 2, &minutes_offset)) {
+        return false;
+    }
+
+    if (hours_offset > 23 || minutes_offset > 59 || str.len != 0) {
         return false;
     }
 
