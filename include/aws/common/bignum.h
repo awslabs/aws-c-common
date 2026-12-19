@@ -41,11 +41,15 @@ struct aws_big_integer *aws_big_integer_new(
     bool is_negative);
 
 /**
- * Creates a big integer from its base-10 digit representation in cursor.
+ * Creates a big integer from its base-10 representation in cursor. The text may have a fraction and an exponent, as
+ * long as the value is a whole integer. For example "12E2" is 1200 and "1.20E1" is 12, but "12E-1" is rejected.
  *
- * Accepts grammar [ "-" / "+" ] 1*DIGIT
+ * Accepts grammar [ "-" / "+" ] 1*DIGIT [ "." 1*DIGIT ] [ ( "e" / "E" ) [ "-" / "+" ] 1*DIGIT ]
  *
- * Raises AWS_ERROR_INVALID_ARGUMENT on malformed input or when the input exceeds the digit limit.
+ * The digit limit applies to the resulting integer, and is checked before the exponent is expanded.
+ *
+ * Raises AWS_ERROR_INVALID_ARGUMENT on malformed input, when the value is not a whole integer, or when the result
+ * exceeds the digit limit. Raises AWS_ERROR_OVERFLOW_DETECTED if the exponent does not fit in int64_t.
  */
 AWS_COMMON_API
 struct aws_big_integer *aws_big_integer_new_from_cursor(struct aws_allocator *allocator, struct aws_byte_cursor cursor);

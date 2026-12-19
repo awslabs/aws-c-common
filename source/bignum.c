@@ -109,10 +109,16 @@ static struct aws_byte_cursor s_take_digits(struct aws_byte_cursor *c) {
     return aws_byte_cursor_advance(c, len);
 }
 
+/* Takes len digits from first, then second, then zeros once both are empty. */
 static uint32_t s_take_chunk(struct aws_byte_cursor *first, struct aws_byte_cursor *second, size_t len) {
     uint32_t chunk = 0;
     while (len > 0) {
         struct aws_byte_cursor *src = first->len > 0 ? first : second;
+        if (src->len == 0) {
+            chunk *= 10;
+            --len;
+            continue;
+        }
         size_t take = len < src->len ? len : src->len;
         for (size_t i = 0; i < take; ++i) {
             chunk = (chunk * 10) + (uint32_t)(src->ptr[i] - '0');
@@ -136,7 +142,8 @@ static int s_big_integer_atoi(
     struct aws_allocator *allocator,
     bool is_negative,
     struct aws_byte_cursor whole,
-    struct aws_byte_cursor frac) {
+    struct aws_byte_cursor frac,
+    uint64_t zeros) {
 
     AWS_ZERO_STRUCT(*v);
     v->allocator = allocator;
@@ -157,6 +164,10 @@ static int s_big_integer_atoi(
     if (digit_count == 0) {
         return AWS_OP_SUCCESS;
     }
+    if (zeros > MAX_DIGITS - digit_count) {
+        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+    }
+    digit_count += (size_t)zeros;
 
     size_t nchunk = (digit_count + CHUNK_DIGITS - 1) / CHUNK_DIGITS;
     uint32_t *words = aws_mem_calloc(allocator, s_max_abslen(digit_count), sizeof(uint32_t));
@@ -293,6 +304,25 @@ static int s_compare_magnitude(const struct aws_big_integer *a, const struct aws
     return 0;
 }
 
+static int s_parse_decimal(
+    struct aws_byte_cursor cursor,
+    bool *out_is_negative,
+    struct aws_byte_cursor *out_whole,
+    struct aws_byte_cursor *out_frac,
+    int64_t *out_exp);
+
+/* Drops up to n trailing digits of whole followed by frac. Fails if any of them is not a zero. */
+static bool s_drop_trailing_zeros(struct aws_byte_cursor *whole, struct aws_byte_cursor *frac, uint64_t n) {
+    for (; n > 0 && whole->len + frac->len > 0; --n) {
+        struct aws_byte_cursor *src = frac->len > 0 ? frac : whole;
+        if (src->ptr[src->len - 1] != '0') {
+            return false;
+        }
+        --src->len;
+    }
+    return true;
+}
+
 struct aws_big_integer *aws_big_integer_new(
     struct aws_allocator *allocator,
     struct aws_byte_cursor bytes,
@@ -333,18 +363,23 @@ struct aws_big_integer *aws_big_integer_new_from_cursor(
     AWS_PRECONDITION(allocator);
     AWS_PRECONDITION(aws_byte_cursor_is_valid(&cursor));
 
-    bool is_neg = s_take_sign(&cursor);
-    struct aws_byte_cursor digits = s_take_digits(&cursor);
-    if (digits.len == 0 || cursor.len != 0) {
+    bool is_negative;
+    struct aws_byte_cursor whole;
+    struct aws_byte_cursor frac;
+    int64_t exp;
+    if (s_parse_decimal(cursor, &is_negative, &whole, &frac, &exp)) {
+        return NULL;
+    }
+
+    /* not a whole integer */
+    if (exp < 0 && !s_drop_trailing_zeros(&whole, &frac, (uint64_t)0 - (uint64_t)exp)) {
         aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
         return NULL;
     }
 
     struct aws_big_integer *v = aws_mem_calloc(allocator, 1, sizeof(struct aws_big_integer));
 
-    struct aws_byte_cursor nil;
-    AWS_ZERO_STRUCT(nil);
-    if (s_big_integer_atoi(v, allocator, is_neg, digits, nil)) {
+    if (s_big_integer_atoi(v, allocator, is_negative, whole, frac, exp > 0 ? (uint64_t)exp : 0)) {
         aws_mem_release(allocator, v);
         return NULL;
     }
@@ -438,17 +473,19 @@ struct aws_big_decimal *aws_big_decimal_new(
     return v;
 }
 
-struct aws_big_decimal *aws_big_decimal_new_from_cursor(
-    struct aws_allocator *allocator,
-    struct aws_byte_cursor cursor) {
-    AWS_PRECONDITION(allocator);
-    AWS_PRECONDITION(aws_byte_cursor_is_valid(&cursor));
+/* Parses the decimal grammar, value = (whole frac) * 10^exp. */
+static int s_parse_decimal(
+    struct aws_byte_cursor cursor,
+    bool *out_is_negative,
+    struct aws_byte_cursor *out_whole,
+    struct aws_byte_cursor *out_frac,
+    int64_t *out_exp) {
 
     bool is_negative = s_take_sign(&cursor);
     struct aws_byte_cursor whole = s_take_digits(&cursor);
     if (whole.len == 0) {
         aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
-        return NULL;
+        return AWS_OP_ERR;
     }
 
     struct aws_byte_cursor frac;
@@ -459,7 +496,7 @@ struct aws_big_decimal *aws_big_decimal_new_from_cursor(
         frac = s_take_digits(&cursor);
         if (frac.len == 0) {
             aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
-            return NULL;
+            return AWS_OP_ERR;
         }
     }
 
@@ -471,37 +508,58 @@ struct aws_big_decimal *aws_big_decimal_new_from_cursor(
         struct aws_byte_cursor exp_digits = s_take_digits(&cursor);
         if (exp_digits.len == 0 || cursor.len != 0) {
             aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
-            return NULL;
+            return AWS_OP_ERR;
         }
 
         uint64_t exp_magnitude = 0;
         if (aws_byte_cursor_utf8_parse_u64(exp_digits, &exp_magnitude)) {
-            return NULL;
+            return AWS_OP_ERR;
         }
 
         if (exp_is_negative && exp_magnitude == (uint64_t)INT64_MAX + 1) {
             exp = INT64_MIN;
         } else if (exp_magnitude > (uint64_t)INT64_MAX) {
             aws_raise_error(AWS_ERROR_OVERFLOW_DETECTED);
-            return NULL;
+            return AWS_OP_ERR;
         } else {
             exp = exp_is_negative ? -(int64_t)exp_magnitude : (int64_t)exp_magnitude;
         }
     } else if (cursor.len != 0) {
         aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
-        return NULL;
+        return AWS_OP_ERR;
     }
 
     if (exp < INT64_MIN + (int64_t)frac.len) { /* biasing exp would underflow */
         aws_raise_error(AWS_ERROR_OVERFLOW_DETECTED);
-        return NULL;
+        return AWS_OP_ERR;
     }
 
     exp -= (int64_t)frac.len;
 
+    *out_is_negative = is_negative;
+    *out_whole = whole;
+    *out_frac = frac;
+    *out_exp = exp;
+    return AWS_OP_SUCCESS;
+}
+
+struct aws_big_decimal *aws_big_decimal_new_from_cursor(
+    struct aws_allocator *allocator,
+    struct aws_byte_cursor cursor) {
+    AWS_PRECONDITION(allocator);
+    AWS_PRECONDITION(aws_byte_cursor_is_valid(&cursor));
+
+    bool is_negative;
+    struct aws_byte_cursor whole;
+    struct aws_byte_cursor frac;
+    int64_t exp;
+    if (s_parse_decimal(cursor, &is_negative, &whole, &frac, &exp)) {
+        return NULL;
+    }
+
     struct aws_big_decimal *v = aws_mem_calloc(allocator, 1, sizeof(struct aws_big_decimal));
 
-    if (s_big_integer_atoi(&v->mantissa, allocator, is_negative, whole, frac)) {
+    if (s_big_integer_atoi(&v->mantissa, allocator, is_negative, whole, frac, 0)) {
         aws_mem_release(allocator, v);
         return NULL;
     }
