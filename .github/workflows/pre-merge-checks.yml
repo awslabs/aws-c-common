@@ -14,10 +14,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      id-token: write
       statuses: write
-    uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@main
+    uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@ci/abi-no-creds
     with:
       lib-name: aws-c-common
-    secrets:
-      CRT_CI_ROLE_ARN: ${{ secrets.CRT_CI_ROLE_ARN }}
