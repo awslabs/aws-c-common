@@ -1123,6 +1123,15 @@ size_t aws_nospec_mask(size_t index, size_t bound) {
      */
     combined_mask = combined_mask * UINTPTR_MAX;
 
+    /*
+     * Hide the final mask from the optimizer too. Otherwise newer compilers (e.g. clang 19+ on x86-64) can prove the
+     * mask is either 0 or all-ones and compile the caller's `ptr & mask` into a conditional branch, which the CPU
+     * can mispredict and so defeats this mitigation.
+     */
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ __volatile__("" : "+r"(combined_mask));
+#endif
+
     return combined_mask;
 }
 #ifdef CBMC
