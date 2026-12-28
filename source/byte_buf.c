@@ -1084,8 +1084,8 @@ size_t aws_nospec_mask(size_t index, size_t bound) {
 #if defined(_MSC_VER) && !defined(__clang__)
     /*
      * MSVC (cl.exe; clang-cl takes the __clang__ path above) doesn't have a good
-     * way for us to blind the optimizer, and doesn't even have inline asm on x64. Some experimentation indicates that this
-     * hack seems to confuse it sufficiently for our needs.
+     * way for us to blind the optimizer, and doesn't even have inline asm on x64. Some experimentation indicates that
+     * this hack seems to confuse it sufficiently for our needs.
      */
     *((volatile uint8_t *)&index) += 0;
 #endif
