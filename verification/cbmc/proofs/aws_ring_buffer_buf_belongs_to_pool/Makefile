@@ -6,6 +6,10 @@ UNWINDSET +=
 
 CBMCFLAGS +=
 
+# CBMC's default SAT solver can hang for hours on this proof's coverage job.
+# These are the defaults from Makefile.common, plus the CaDiCaL solver.
+COVERFLAGS = --no-standard-checks --malloc-may-fail --malloc-fail-null --sat-solver cadical
+
 PROOF_UID = aws_ring_buffer_buf_belongs_to_pool
 HARNESS_ENTRY = $(PROOF_UID)_harness
 HARNESS_FILE = $(PROOFDIR)/$(HARNESS_ENTRY).c
