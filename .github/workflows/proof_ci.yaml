@@ -154,6 +154,9 @@ jobs:
         shell: bash
         env:
           EXTERNAL_SAT_SOLVER: kissat
+          # Per-job limit in seconds. The default (6h) equals GitHub's job limit, so a
+          # stuck proof would get the whole run killed without being reported.
+          CBMC_TIMEOUT: 1800
         working-directory: ${{ env.PROOFS_DIR }}
         run: ${{ env.RUN_CBMC_PROOFS_COMMAND }}
       - name: Check repository visibility
