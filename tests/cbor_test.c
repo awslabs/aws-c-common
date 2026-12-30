@@ -609,14 +609,14 @@ CBOR_TEST_CASE(cbor_encode_decode_big_integer_test) {
     (void)ctx;
     aws_common_library_init(allocator);
 
-    // The preferred serialization uses plain integers up to 64 bits, bignums beyond. See RFC8949 appendix A.
-    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "0", "00"));
-    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "23", "17"));
-    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "18446744073709551615", "1bffffffffffffffff"));
+    // Every value is a bignum, including those that fit a plain integer.
+    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "0", "c240"));
+    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "23", "c24117"));
+    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "18446744073709551615", "c248ffffffffffffffff"));
     ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "18446744073709551616", "c249010000000000000000"));
-    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "-1", "20"));
-    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "-100", "3863"));
-    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "-18446744073709551616", "3bffffffffffffffff"));
+    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "-1", "c340"));
+    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "-100", "c34163"));
+    ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "-18446744073709551616", "c348ffffffffffffffff"));
     ASSERT_SUCCESS(s_check_big_integer_cbor(allocator, "-18446744073709551617", "c349010000000000000000"));
 
     // 2^72 takes 10 bytes. The magnitude of -2^72 is 2^72 - 1, which takes 9.
@@ -880,6 +880,10 @@ CBOR_TEST_CASE(cbor_encode_decode_big_decimal_test) {
     ASSERT_SUCCESS(s_check_big_decimal_cbor(allocator, "15e-1", "c482200f", "15e-1"));
     ASSERT_SUCCESS(s_check_big_decimal_cbor(allocator, "0e0", "c4820000", "0e0"));
     ASSERT_SUCCESS(s_check_big_decimal_cbor(allocator, "-5e3", "c4820324", "-5e3"));
+    // A mantissa that fits 64 bits is a plain integer, as in 4([-2004, 12300])
+    ASSERT_SUCCESS(s_check_big_decimal_cbor(allocator, "1.2300E-2000", "c4823907d319300c", "12300e-2004"));
+    ASSERT_SUCCESS(s_check_big_decimal_cbor(
+        allocator, "18446744073709551615e0", "c482001bffffffffffffffff", "18446744073709551615e0"));
     // Bignum mantissas
     ASSERT_SUCCESS(s_check_big_decimal_cbor(
         allocator, "18446744073709551616e1", "c48201c249010000000000000000", "18446744073709551616e1"));

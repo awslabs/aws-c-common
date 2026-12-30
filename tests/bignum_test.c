@@ -77,6 +77,16 @@ static int s_big_integer_round_trip_fn(struct aws_allocator *allocator, void *ct
         {"18446744073709551616", "18446744073709551616"},
         {"-123456789012345678901234567890123456789012345678901234567890",
          "-123456789012345678901234567890123456789012345678901234567890"},
+        // fractions and exponents, when the value is a whole integer
+        {"1.0", "1"},
+        {"12E2", "1200"},
+        {"12e+2", "1200"},
+        {"-1.20E1", "-12"},
+        {"1200E-2", "12"},
+        {"0.0012E4", "12"},
+        {"0E-10", "0"},
+        {"-0.00", "0"},
+        {"0E9223372036854775807", "0"},
     };
 
     for (size_t i = 0; i < AWS_ARRAY_SIZE(cases); ++i) {
@@ -170,9 +180,16 @@ static int s_big_integer_parse_invalid_fn(struct aws_allocator *allocator, void 
         "a1",
         " 1",
         "1 ",
-        "1.0",
-        "1e3",
         "0x10",
+        "1.",
+        ".5",
+        "1e",
+        "1E2.0",
+        // not whole integers
+        "1.5",
+        "12E-1",
+        "100E-3",
+        "1E-9223372036854775808",
     };
 
     for (size_t i = 0; i < AWS_ARRAY_SIZE(cases); ++i) {
@@ -182,6 +199,10 @@ static int s_big_integer_parse_invalid_fn(struct aws_allocator *allocator, void 
             "input: %s",
             cases[i]);
     }
+
+    ASSERT_NEW_FAILS(
+        AWS_ERROR_OVERFLOW_DETECTED,
+        aws_big_integer_new_from_cursor(allocator, aws_byte_cursor_from_c_str("1E9223372036854775808")));
 
     return AWS_OP_SUCCESS;
 }
@@ -852,6 +873,28 @@ static int s_big_limits_fn(struct aws_allocator *allocator, void *ctx) {
     }
     ASSERT_NEW_FAILS(
         AWS_ERROR_INVALID_ARGUMENT, aws_big_integer_new_from_cursor(allocator, aws_byte_cursor_from_buf(&too_big)));
+
+    // an exponent counts toward the digits of the result: 10^4932 has MAX_DIGITS digits, 10^4933 is over
+    struct aws_big_integer *expanded = aws_big_integer_new_from_cursor(allocator, aws_byte_cursor_from_c_str("1E4932"));
+    ASSERT_NOT_NULL(expanded);
+    struct aws_big_integer *expected =
+        aws_big_integer_new_from_cursor(allocator, aws_byte_cursor_from_array(too_big.buffer, MAX_DIGITS));
+    ASSERT_NOT_NULL(expected);
+    ASSERT_TRUE(aws_big_integer_eq(expected, expanded));
+    aws_big_integer_destroy(expected);
+    aws_big_integer_destroy(expanded);
+    ASSERT_NEW_FAILS(
+        AWS_ERROR_INVALID_ARGUMENT, aws_big_integer_new_from_cursor(allocator, aws_byte_cursor_from_c_str("1E4933")));
+
+    // trailing zeros that the exponent cancels do not count
+    struct aws_byte_cursor cancel = aws_byte_cursor_from_c_str("E-4933");
+    ASSERT_SUCCESS(aws_byte_buf_append_dynamic(&too_big, &cancel));
+    expanded = aws_big_integer_new_from_cursor(allocator, aws_byte_cursor_from_buf(&too_big));
+    ASSERT_NOT_NULL(expanded);
+    expected = aws_big_integer_new_from_cursor(allocator, aws_byte_cursor_from_c_str("1"));
+    ASSERT_TRUE(aws_big_integer_eq(expected, expanded));
+    aws_big_integer_destroy(expected);
+    aws_big_integer_destroy(expanded);
     aws_byte_buf_clean_up(&too_big);
 
     // decimals apply the limit to the mantissa, fractional digits included, and the exponent does not count
