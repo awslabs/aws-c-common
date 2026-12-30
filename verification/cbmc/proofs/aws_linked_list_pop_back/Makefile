@@ -13,6 +13,10 @@ UNWINDSET += ensure_linked_list_is_allocated.0:$(shell echo $$((1 + $(MAX_LINKED
 
 CBMCFLAGS +=
 
+# CBMC's default SAT solver can take minutes to hours on this proof's coverage job.
+# These are the defaults from Makefile.common, plus the CaDiCaL solver.
+COVERFLAGS = --no-standard-checks --malloc-may-fail --malloc-fail-null --sat-solver cadical
+
 PROOF_UID = aws_linked_list_pop_back
 HARNESS_ENTRY = $(PROOF_UID)_harness
 HARNESS_FILE = $(PROOFDIR)/$(HARNESS_ENTRY).c
