@@ -562,6 +562,114 @@ static int s_test_iso8601_invalid_auto_format_fn(struct aws_allocator *allocator
 
 AWS_TEST_CASE(iso8601_invalid_auto_format, s_test_iso8601_invalid_auto_format_fn)
 
+static int s_test_iso8601_trailing_characters_rejected_fn(struct aws_allocator *allocator, void *ctx) {
+    (void)allocator;
+    (void)ctx;
+
+    const char *invalid_dates[] = {
+        "2020-01-01T00:00:00Zgarbage",
+        "2020-01-01T00:00:00Z ",
+        "2020-01-01T00:00:00.123Zx",
+        "2020-01-01T00:00:00+01:00junk",
+        "2020-01-01T00:00:00-0100x",
+        "20200101T000000Z1",
+    };
+
+    for (size_t i = 0; i < AWS_ARRAY_SIZE(invalid_dates); ++i) {
+        struct aws_date_time date_time;
+        struct aws_byte_cursor date_cur = aws_byte_cursor_from_c_str(invalid_dates[i]);
+        ASSERT_ERROR(
+            AWS_ERROR_INVALID_DATE_STR,
+            aws_date_time_init_from_str_cursor(&date_time, &date_cur, AWS_DATE_FORMAT_ISO_8601),
+            "%s",
+            invalid_dates[i]);
+        ASSERT_ERROR(
+            AWS_ERROR_INVALID_DATE_STR,
+            aws_date_time_init_from_str_cursor(&date_time, &date_cur, AWS_DATE_FORMAT_AUTO_DETECT),
+            "%s",
+            invalid_dates[i]);
+    }
+
+    return AWS_OP_SUCCESS;
+}
+
+AWS_TEST_CASE(iso8601_trailing_characters_rejected, s_test_iso8601_trailing_characters_rejected_fn)
+
+static int s_test_iso8601_out_of_range_fields_rejected_fn(struct aws_allocator *allocator, void *ctx) {
+    (void)allocator;
+    (void)ctx;
+
+    const char *invalid_dates[] = {
+        "2021-02-29T00:00:00Z",
+        "1900-02-29T00:00:00Z",
+        "2021-02-29",
+        "2020-00-01T00:00:00Z",
+        "2020-13-01T00:00:00Z",
+        "2020-01-00T00:00:00Z",
+        "2020-01-32T00:00:00Z",
+        "2020-04-31",
+        "2020-01-01T24:30:00Z",
+        "2020-01-01T23:60:00Z",
+        "2020-01-01T23:99:99Z",
+        "2020-01-01T23:59:61Z",
+        "2020-01-01T00:00:00+24:00",
+        "2020-01-01T00:00:00+99:99",
+        "2020-01-01T00:00:00-05:60",
+        "20210229T000000Z",
+    };
+
+    for (size_t i = 0; i < AWS_ARRAY_SIZE(invalid_dates); ++i) {
+        struct aws_date_time date_time;
+        struct aws_byte_cursor date_cur = aws_byte_cursor_from_c_str(invalid_dates[i]);
+        ASSERT_ERROR(
+            AWS_ERROR_INVALID_DATE_STR,
+            aws_date_time_init_from_str_cursor(&date_time, &date_cur, AWS_DATE_FORMAT_ISO_8601),
+            "%s",
+            invalid_dates[i]);
+    }
+
+    return AWS_OP_SUCCESS;
+}
+
+AWS_TEST_CASE(iso8601_out_of_range_fields_rejected, s_test_iso8601_out_of_range_fields_rejected_fn)
+
+static int s_test_iso8601_edge_values_parsing_fn(struct aws_allocator *allocator, void *ctx) {
+    (void)allocator;
+    (void)ctx;
+
+    struct {
+        const char *date_str;
+        uint64_t epoch_secs;
+    } valid_dates[] = {
+        {"2020-02-29", 1582934400},
+        {"2000-02-29T12:00:00Z", 951825600},
+        /* leap second, aws_timegm() carries it into the next minute */
+        {"2016-12-31T23:59:60Z", 1483228800},
+        {"20201231T235959Z", 1609459199},
+        {"2020-12-31 23:59:59.999z", 1609459199},
+        {"2020-12-31T23:59:59-23:59", 1609545539},
+        {"2020-06-15T08:30:00+0530", 1592190000},
+    };
+
+    for (size_t i = 0; i < AWS_ARRAY_SIZE(valid_dates); ++i) {
+        struct aws_date_time date_time;
+        struct aws_byte_cursor date_cur = aws_byte_cursor_from_c_str(valid_dates[i].date_str);
+        ASSERT_SUCCESS(
+            aws_date_time_init_from_str_cursor(&date_time, &date_cur, AWS_DATE_FORMAT_ISO_8601),
+            "%s",
+            valid_dates[i].date_str);
+        ASSERT_UINT_EQUALS(
+            valid_dates[i].epoch_secs,
+            (uint64_t)aws_date_time_as_epoch_secs(&date_time),
+            "%s",
+            valid_dates[i].date_str);
+    }
+
+    return AWS_OP_SUCCESS;
+}
+
+AWS_TEST_CASE(iso8601_edge_values_parsing, s_test_iso8601_edge_values_parsing_fn)
+
 static int s_test_unix_epoch_parsing_fn(struct aws_allocator *allocator, void *ctx) {
     (void)allocator;
     (void)ctx;
